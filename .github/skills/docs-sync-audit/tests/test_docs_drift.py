@@ -572,13 +572,50 @@ continues inside this code span`
             (repo / "tools").mkdir()
             doc = repo / "README.md"
             doc.write_text(
-                "```sh\ncd tools && python scripts/build.py\n```\n",
+                "```sh\ncd tools; python scripts/build.py\n```\n",
                 encoding="utf-8")
 
             result = DOCS_DRIFT.build(repo, ["README.md"])
 
             self.assertIn(
                 "missing-script-file",
+                {finding["kind"] for finding in result["findings"]})
+
+    def test_conditional_cd_leaves_script_npm_and_make_cwd_unknown(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            tools = repo / "tools"
+            fallback = repo / "fallback"
+            (tools / "scripts").mkdir(parents=True)
+            fallback.mkdir()
+            (tools / "scripts" / "build.py").write_text(
+                "print('ok')\n", encoding="utf-8")
+            (tools / "package.json").write_text(
+                '{"scripts": {"build": "build"}}\n', encoding="utf-8")
+            (fallback / "package.json").write_text(
+                '{"scripts": {"other": "other"}}\n', encoding="utf-8")
+            (tools / "Makefile").write_text("build:\n", encoding="utf-8")
+            (fallback / "Makefile").write_text("other:\n", encoding="utf-8")
+            doc = repo / "README.md"
+            doc.write_text(
+                "```sh\n"
+                "cd tools || cd fallback; python scripts/build.py; "
+                "npm run build; make build\n"
+                "```\n", encoding="utf-8")
+
+            result = DOCS_DRIFT.build(repo, [
+                "tools/scripts/build.py", "tools/package.json", "tools/Makefile",
+                "fallback/package.json", "fallback/Makefile", "README.md",
+            ])
+
+            self.assertNotIn(
+                "missing-script-file",
+                {finding["kind"] for finding in result["findings"]})
+            self.assertNotIn(
+                "missing-script",
+                {finding["kind"] for finding in result["findings"]})
+            self.assertNotIn(
+                "missing-make-target",
                 {finding["kind"] for finding in result["findings"]})
 
     def test_power_shell_script_invocations_without_dot_slash_are_checked(self):
@@ -1287,6 +1324,24 @@ continues inside this code span`
 
             self.assertNotIn(
                 "broken-link", {finding["kind"] for finding in result["findings"]})
+
+    def test_markdown_links_in_nested_list_items_are_checked(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            (repo / "README.md").write_text(
+                "- Guides:\n"
+                "    - [Setup](missing.md)\n",
+                encoding="utf-8")
+
+            result = DOCS_DRIFT.build(repo, ["README.md"])
+            broken = [
+                finding for finding in result["findings"]
+                if finding["kind"] == "broken-link"
+            ]
+
+            self.assertEqual(len(broken), 1)
+            self.assertEqual(broken[0]["line"], 2)
+            self.assertIn("missing.md", broken[0]["detail"])
 
     def test_inline_code_spans_do_not_cross_markdown_heading_boundaries(self):
         with tempfile.TemporaryDirectory() as temp_dir:

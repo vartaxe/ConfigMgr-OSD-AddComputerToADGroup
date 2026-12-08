@@ -643,8 +643,8 @@ def strip_shell_comment(command: str) -> str:
     return command
 
 
-def shell_segments(command: str) -> list[str]:
-    """Split shell command lists without splitting separators in quotes or escapes."""
+def shell_segments(command: str) -> list[tuple[str, str | None]]:
+    """Split shell command lists, retaining each segment's following separator."""
     segments = []
     start = 0
     quote = None
@@ -672,14 +672,14 @@ def shell_segments(command: str) -> list[str]:
             2 if command.startswith(("&&", "||"), index) else
             1 if char == ";" else 0)
         if separator_length:
-            segments.append(command[start:index])
+            segments.append((command[start:index], command[index:index + separator_length]))
             index += separator_length
             while index < len(command) and command[index].isspace():
                 index += 1
             start = index
         else:
             index += 1
-    segments.append(command[start:])
+    segments.append((command[start:], None))
     return segments
 
 
@@ -789,11 +789,19 @@ def npm_commands_in_line(repo: Path, npm: dict[str, set[str]], line: str,
     commands = []
     line = strip_shell_comment(line)
     directory_stack = directory_stack if directory_stack is not None else []
-    for segment in shell_segments(line):
+    previous_separator = None
+    for segment, separator in shell_segments(line):
         stages = shell_pipeline_parts(segment)
         is_pipeline = len(stages) > 1
         for stage in stages:
             if not is_pipeline:
+                if ((previous_separator in {"&&", "||"}
+                     or separator in {"&&", "||"})
+                        and (CD_COMMAND.match(stage.strip())
+                             or POPD_COMMAND.fullmatch(stage.strip()))):
+                    cwd = None
+                    directory_stack.clear()
+                    continue
                 changed, cwd = shell_directory_change(repo, stage, cwd, directory_stack)
                 if changed:
                     continue
@@ -872,6 +880,7 @@ def npm_commands_in_line(repo: Path, npm: dict[str, set[str]], line: str,
             else:
                 commands.append((
                     script, [npm_package_scripts(npm, command_cwd)], if_present))
+        previous_separator = separator
     return cwd, commands
 
 
@@ -884,11 +893,19 @@ def make_commands_in_line(
     commands = []
     line = strip_shell_comment(line)
     directory_stack = directory_stack if directory_stack is not None else []
-    for segment in shell_segments(line):
+    previous_separator = None
+    for segment, separator in shell_segments(line):
         stages = shell_pipeline_parts(segment)
         is_pipeline = len(stages) > 1
         for stage in stages:
             if not is_pipeline:
+                if ((previous_separator in {"&&", "||"}
+                     or separator in {"&&", "||"})
+                        and (CD_COMMAND.match(stage.strip())
+                             or POPD_COMMAND.fullmatch(stage.strip()))):
+                    cwd = None
+                    directory_stack.clear()
+                    continue
                 changed, cwd = shell_directory_change(repo, stage, cwd, directory_stack)
                 if changed:
                     continue
@@ -1022,6 +1039,7 @@ def make_commands_in_line(
                             repo, make_cwd, target, builtin_rules_enabled):
                         applicable_targets = inventory | {target}
                     commands.append((target, applicable_targets, inventory_complete))
+        previous_separator = separator
     return cwd, commands
 
 
@@ -1032,6 +1050,7 @@ def markdown_lines_without_code(text: str) -> list[tuple[int, str]]:
     fence_char = ""
     fence_length = 0
     fence_depth = 0
+    list_contexts: list[tuple[int, int, int]] = []
     for i, line in enumerate(lines):
         depth, content = markdown_blockquote_content(line)
         marker = MARKDOWN_FENCE.match(content)
@@ -1047,8 +1066,42 @@ def markdown_lines_without_code(text: str) -> list[tuple[int, str]]:
             fence_length = len(marker.group(1))
             fence_depth = depth
             fenced_lines[i] = True
-        elif content.startswith(("    ", "\t")):
-            fenced_lines[i] = True
+        elif content.strip():
+            if list_contexts and depth != list_contexts[-1][0]:
+                list_contexts.clear()
+
+            list_item = re.match(
+                r"^([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+", content)
+            indent_text = list_item.group(1) if list_item else re.match(
+                r"^[ \t]*", content).group()
+            indent = 0
+            for char in indent_text:
+                indent = (indent // 4 + 1) * 4 if char == "\t" else indent + 1
+
+            if list_item:
+                marker_indent = indent
+                nested_in_list = any(
+                    item_depth == depth
+                    and content_indent <= marker_indent < content_indent + 4
+                    for item_depth, _, content_indent in list_contexts)
+                if marker_indent >= 4 and not nested_in_list:
+                    fenced_lines[i] = True
+                else:
+                    while (list_contexts
+                           and list_contexts[-1][0] == depth
+                           and list_contexts[-1][1] >= marker_indent):
+                        list_contexts.pop()
+                    marker_width = len(list_item.group()) - len(indent_text)
+                    list_contexts.append(
+                        (depth, marker_indent, marker_indent + marker_width))
+            elif indent >= 4:
+                in_list_content = any(
+                    item_depth == depth
+                    and content_indent <= indent < content_indent + 4
+                    for item_depth, _, content_indent in list_contexts)
+                fenced_lines[i] = not in_list_content
+            elif indent == 0:
+                list_contexts.clear()
 
     cleaned_lines = [list(line) for line in lines]
     segment_start = 0
@@ -1392,12 +1445,21 @@ def script_commands_in_line(
     """Track supported shell directory changes and capture script paths at invocation."""
     commands = []
     line = strip_shell_comment(line)
-    for segment in shell_segments(line):
+    previous_separator = None
+    for segment, separator in shell_segments(line):
         stages = shell_pipeline_parts(segment)
         is_pipeline = len(stages) > 1
         for stage in stages:
             command = stage.strip()
             if not is_pipeline:
+                if ((previous_separator in {"&&", "||"}
+                     or separator in {"&&", "||"})
+                        and (CD_COMMAND.match(command)
+                             or POPD_COMMAND.fullmatch(command))):
+                    cwd = None
+                    directory_stack.clear()
+                    explicit_directory_change = True
+                    continue
                 cd_match = CD_COMMAND.match(command)
                 if cd_match:
                     target = cd_match.group(2).strip()
@@ -1433,6 +1495,7 @@ def script_commands_in_line(
                 candidate = executable
             if candidate and not PLACEHOLDER.search(candidate):
                 commands.append((candidate, cwd, explicit_directory_change))
+        previous_separator = separator
     return cwd, directory_stack, explicit_directory_change, commands
 
 
@@ -1571,7 +1634,7 @@ def shell_env_reads(text: str) -> list[tuple[str, int]]:
     local_names: set[str] = set()
     for line_number, line in enumerate(text.splitlines(), start=1):
         command = strip_shell_comment(line)
-        for segment in shell_segments(command):
+        for segment, _ in shell_segments(command):
             stages = shell_pipeline_parts(segment)
             is_pipeline = len(stages) > 1
             for stage in stages:

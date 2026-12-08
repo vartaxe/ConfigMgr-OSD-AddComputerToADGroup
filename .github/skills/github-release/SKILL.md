@@ -362,9 +362,15 @@ Rules:
 - If a commit message revealed intent that the code diff alone wouldn't convey
   (e.g. a security fix disguised as a one-line change), include that context in
   the changelog entry.
-- Also update the diff link at the bottom of the file:
+- Also update the version link at the bottom of the file. Use the exact tag names,
+  including any `v` or `V` prefix, for both refs. If `PREV_TAG` is `(none)`, link
+  directly to the new tag instead of creating a comparison:
   ```markdown
-  [X.Y.Z]: https://github.com/OWNER/REPO/compare/vPREV...vNEXT
+  [X.Y.Z]: https://github.com/OWNER/REPO/compare/PREV_TAG...NEXT_TAG
+  ```
+  For a first release, use:
+  ```markdown
+  [X.Y.Z]: https://github.com/OWNER/REPO/tree/NEXT_TAG
   ```
 
 **Show the user the proposed changelog section before writing it to disk.**
