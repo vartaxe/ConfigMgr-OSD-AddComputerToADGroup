@@ -501,9 +501,8 @@ def npm_workspace_package_scripts(
         return npm[directory]
 
     workspace_directories = npm_workspace_directories(repo, npm, cwd)
-    matches = workspace_names.get(selector, set())
     if workspace_directories is not None:
-        matches &= set(workspace_directories)
+        matches = workspace_names.get(selector, set()).intersection(workspace_directories)
     else:
         return None
     if len(matches) == 1:

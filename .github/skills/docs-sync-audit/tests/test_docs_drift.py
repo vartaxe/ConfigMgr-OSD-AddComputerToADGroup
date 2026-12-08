@@ -1702,6 +1702,44 @@ npm run build
                 "missing-script",
                 {finding["kind"] for finding in result["findings"]})
 
+    def test_same_workspace_name_in_multiple_roots_keeps_each_indexed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            root_app = repo / "packages" / "app"
+            nested_root = repo / "tools"
+            nested_app = nested_root / "packages" / "app"
+            root_app.mkdir(parents=True)
+            nested_app.mkdir(parents=True)
+            (repo / "package.json").write_text(
+                '{"workspaces": ["packages/*"]}\n', encoding="utf-8")
+            (nested_root / "package.json").write_text(
+                '{"workspaces": ["packages/*"]}\n', encoding="utf-8")
+            (root_app / "package.json").write_text(
+                '{"name": "@acme/app", "scripts": {"build": "build"}}\n',
+                encoding="utf-8")
+            (nested_app / "package.json").write_text(
+                '{"name": "@acme/app", "scripts": {"test": "test"}}\n',
+                encoding="utf-8")
+            (repo / "README.md").write_text(
+                "```sh\n"
+                "npm --workspace @acme/app run build\n"
+                "cd tools\n"
+                "npm --workspace @acme/app run build\n"
+                "```\n", encoding="utf-8")
+
+            result = DOCS_DRIFT.build(repo, [
+                "package.json", "packages/app/package.json", "tools/package.json",
+                "tools/packages/app/package.json", "README.md",
+            ])
+
+            missing_scripts = [
+                finding for finding in result["findings"]
+                if finding["kind"] == "missing-script"
+            ]
+            self.assertEqual(len(missing_scripts), 1)
+            self.assertEqual(missing_scripts[0]["line"], 4)
+            self.assertIn("build", missing_scripts[0]["detail"])
+
     def test_npm_workspaces_checks_each_declared_workspace(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             repo = Path(temp_dir)
